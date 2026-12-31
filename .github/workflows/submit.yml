@@ -1,0 +1,97 @@
+name: Submit translations
+
+# Sends translation and/or synthesis requests for the chosen surahs to the
+# Anthropic Batches API. Results are written by the "Collect results" workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: What to produce
+        type: choice
+        options: [both, translate, repair, synthesis, summary, map, author, anon]
+        default: both
+      surahs:
+        description: Surahs, e.g. 1 or 103,112-114 or 1-114
+        required: true
+      model:
+        description: Claude model
+        type: choice
+        options: [claude-sonnet-5-5, claude-sonnet-5-6, claude-opus-5-5, claude-haiku-5-5]
+        default: claude-sonnet-5-5
+      tafsir:
+        description: For repair, one tafsir id (e.g. ar-tafsir-ibn-kathir), -id to leave one out; empty = all
+        required: false
+        default: ''
+      out:
+        description: Optional folder for a pilot run (e.g. pilot/sonnet); empty = published data
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data-repo-writes
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Submit translations
+        if: inputs.task == 'both' || inputs.task == 'translate'
+        run: node pipeline/submit.mjs --task translate --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+      - name: Translate again the passages still in Arabic
+        if: inputs.task == 'repair'
+        run: node pipeline/submit.mjs --task repair --surahs "${{ inputs.surahs }}" --tafsir "${{ inputs.tafsir }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+      - name: Submit syntheses
+        if: inputs.task == 'both' || inputs.task == 'synthesis'
+        run: node pipeline/submit.mjs --task synthesis --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+      - name: Rewrite the syntheses without scholar names
+        if: inputs.task == 'anon'
+        run: node pipeline/submit.mjs --task anon --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+      - name: Submit surah summaries
+        if: inputs.task == 'summary'
+        run: node pipeline/submit.mjs --task summary --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+      - name: Submit surah maps
+        if: inputs.task == 'map'
+        run: node pipeline/submit.mjs --task map --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+      # The two source texts are read outside the repository and never committed.
+      - name: Fetch the Qutb and al-Sha'rawi texts
+        if: inputs.task == 'author'
+        run: |
+          git clone --depth 1 https://github.com/libarabia/qutb-fi_zilal_alquran "$RUNNER_TEMP/qutb"
+          git fetch --depth 1 origin 11470eb8e73dc03a96f8427efb30f32351ff83f9
+          mkdir -p "$RUNNER_TEMP/shaarawi"
+          git archive 11470eb8e73dc03a96f8427efb30f32351ff83f9 originals/tafsir-al-shaarawi | tar -x -C "$RUNNER_TEMP/shaarawi"
+          # al-Sha'rawi, surahs 54-60: OCR text of the printed edition (pipeline/shaarawi-archive.json)
+          mkdir -p "$RUNNER_TEMP/shaarawi-archive"
+          node -e '
+            const a = require("./pipeline/shaarawi-archive.json");
+            for (const name of Object.values(a.files)) console.log(name);
+          ' | while IFS= read -r name; do
+            curl -fsSL --retry 4 -o "$RUNNER_TEMP/shaarawi-archive/$name" \
+              "https://archive.org/download/2_20211111_202111/$(node -p 'encodeURIComponent(process.argv[1])' "$name")"
+          done
+      - name: Submit author notes (Qutb, al-Sha'rawi, Ibn 'Ashur, al-Shinqiti)
+        if: inputs.task == 'author'
+        run: >
+          node pipeline/submit.mjs --task author --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}" --out "${{ inputs.out }}"
+          --qutb-dir "$RUNNER_TEMP/qutb" --shaarawi-dir "$RUNNER_TEMP/shaarawi/originals/tafsir-al-shaarawi"
+          --shaarawi-archive-dir "$RUNNER_TEMP/shaarawi-archive"
+      - name: Save the batch records
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add jobs
+          git diff --cached --quiet || git commit -m "Submit ${{ inputs.task }} for surahs ${{ inputs.surahs }} (${{ inputs.model }})"
+          git pull --rebase && git push
