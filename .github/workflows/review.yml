@@ -1,0 +1,65 @@
+name: Review translations
+
+# Proofreads the French and English translations against the Arabic
+# (pipeline/review.mjs): "submit" sends a batch, "collect" writes the list of
+# defects of the batches that have ended to review/results/.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: submit or collect
+        type: choice
+        options: [submit, collect]
+        default: collect
+      surahs:
+        description: 'Surahs, e.g. 1-114 (submit, without items)'
+        required: false
+        default: ''
+      items:
+        description: 'JSON file of passages, e.g. review/trial.json (submit)'
+        required: false
+        default: ''
+      model:
+        description: Claude model
+        type: choice
+        options: [claude-haiku-5-5, claude-sonnet-5-6]
+        default: claude-haiku-5-5
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data-repo-writes
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Submit
+        if: inputs.action == 'submit' && inputs.items != ''
+        run: node pipeline/review.mjs submit --items "${{ inputs.items }}" --model "${{ inputs.model }}"
+      - name: Submit (surahs)
+        if: inputs.action == 'submit' && inputs.items == ''
+        run: node pipeline/review.mjs submit --surahs "${{ inputs.surahs }}" --model "${{ inputs.model }}"
+      - name: Collect
+        if: inputs.action == 'collect'
+        run: node pipeline/review.mjs collect
+      - name: Publish
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A review
+          git diff --cached --quiet || git commit -m "Review: ${{ inputs.action }}"
+          git pull --rebase && git push
