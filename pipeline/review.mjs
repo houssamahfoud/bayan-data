@@ -131,6 +131,7 @@ async function buildRequests(model) {
     }
   } else {
     for (const surah of parseSurahs(arg('surahs', ''))) {
+      fileCache.clear();
       for (const tafsir of corpusFor(surah)) {
         if (tafsir.lang !== 'ar' || tafsir.noTranslation) continue;
         for (const group of groupVerses(await fetchOriginal(tafsir.id, surah, VERSE_COUNTS[surah - 1]))) {
