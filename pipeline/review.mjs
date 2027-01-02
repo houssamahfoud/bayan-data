@@ -27,6 +27,8 @@ const DEFECTS = ['note', 'refusal', 'untranslated', 'missing', 'other_verses', '
 // Above this size of Arabic text, each language is checked in its own request
 // (keeps prompts under the size where input is billed at a higher rate).
 const BOTH_MAX_CHARS = 40_000;
+// Entries in which the model itself says there is nothing wrong.
+const NOT_A_DEFECT = /not a defect|no defect|\bignore\b|nothing to report|not reported|not missing|pas un défaut|aucun défaut|is correct|is acceptable|placeholder/i;
 const JOBS = path.join(ROOT, 'review', 'jobs');
 const RESULTS = path.join(ROOT, 'review', 'results');
 
@@ -40,7 +42,9 @@ List only clear defects of each translation, using these types:
 - "other_verses": the translation contains commentary that is not in the Arabic passage, such as the commentary of neighbouring verses, or the same text repeated.
 - "meaning": a clear error that changes the meaning (wrong person, reversed negation, wrong ruling or number). Not style, word choice or transliteration.
 
-Do not report: style, transliteration, short glosses in parentheses for technical terms, the way honorifics or Qur'anic quotations are rendered, or small omissions of a word or two. When a translation has no clear defect, give an empty list. For each defect, quote a short excerpt (at most 20 words) of the translation, or of the Arabic for "missing", and explain it in a few words.`;
+Do not report: style, transliteration, short glosses or identifications in parentheses (a technical term, a person, a book, a verse reference such as "(Qur'an 2:255)"), the way honorifics or Qur'anic quotations are rendered, page markers, or small omissions of a word or two. Report "meaning" only when you are sure, after reading the Arabic, that a reader would understand something false.
+
+List defects only: never add an entry to say that something is correct, acceptable or not a defect. When a translation has no clear defect, give an empty list; most translations have none. For each defect, quote a short excerpt (at most 20 words) of the translation, or of the Arabic for "missing", and explain it in a few words.`;
 
 function schema(langs) {
   const list = {
@@ -206,7 +210,7 @@ async function collect() {
       }
       checked++;
       for (const lang of meta.langs) {
-        for (const d of parsed[lang] ?? []) defects.push({ lang, id: meta.id, surah: meta.surah, ayahs: meta.ayahs, ...(meta.ref ? { ref: meta.ref } : {}), ...d });
+        for (const d of (parsed[lang] ?? []).filter((d) => !NOT_A_DEFECT.test(d.detail))) defects.push({ lang, id: meta.id, surah: meta.surah, ayahs: meta.ayahs, ...(meta.ref ? { ref: meta.ref } : {}), ...d });
       }
     }
     await writeJson(path.join(RESULTS, name), { batchId: job.batchId, model: job.model, checked, usage, failed, defects });
